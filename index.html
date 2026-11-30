@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stroop Experiment</title>
+<style>
+  html,body{margin:0;height:100%;background:#000;color:#fff;font-family:Arial,Helvetica,sans-serif}
+  #screen{height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:20px;box-sizing:border-box}
+  .box{max-width:720px;line-height:1.5}
+  button,select,input{font-size:18px;padding:10px 18px;margin:8px;border-radius:6px;border:none}
+  button{background:#2d7ff9;color:#fff;cursor:pointer}
+  button:hover{background:#1c63c7}
+  select,input{background:#fff;color:#000}
+  #stim{font-size:96px;font-weight:bold;letter-spacing:2px}
+  #cross{font-size:96px}
+  #hint{position:fixed;bottom:15px;left:0;right:0;font-size:18px;color:#aaa}
+  #adminLink{position:fixed;bottom:8px;right:12px;font-size:12px;color:#333;cursor:pointer}
+  table{border-collapse:collapse;margin:10px auto;font-size:14px}
+  td,th{border:1px solid #555;padding:4px 8px}
+  .admin{background:#fff;color:#000;width:95%;max-height:90vh;overflow:auto;padding:15px}
+  .admin td,.admin th{border:1px solid #999}
+  h1,h2{margin:10px}
+  label{display:block;margin-top:10px}
+</style>
+</head>
+<body>
+<div id="screen"></div>
+<div id="hint"></div>
+<div id="adminLink" onclick="openAdmin()">Admin</div>
+
+<script>
+/* ===================== CONFIGURATION ===================== */
+const BACKEND_URL = "https://script.google.com/macros/s/AKfycbyfJ5_4SO0CR1ihJHAnZhO9LlksqH5AR4Bw1g1cBtIuv2nz-ai05o__WJ2Nt6OPbgL5Vg/exec";
+const ADMIN_PASSWORD = "stroop2026";   // please change!
+const STORAGE_KEY = "stroop_results_backup";
+
+const FIXATION_MS = 500;
+const BLANK_MS = 500;
+const BREAK_SECONDS = 120;
+const N_PRACTICE = 8;
+const N_PER_CONDITION = 16;
+const HINT_TEXT = "Y = yellow   |   R = red   |   B = blue   |   G = green";
+
+const COLORS = {
+  red:    {hex:"#ff2020", key:"r"},
+  blue:   {hex:"#2a6cff", key:"b"},
+  yellow: {hex:"#ffe600", key:"y"},
+  green:  {hex:"#20c020", key:"g"}
+};
+const COLOR_NAMES = Object.keys(COLORS);
+
+const WORDS = {
+  English: {
+    colors:{red:"Red", green:"Green", blue:"Blue", yellow:"Yellow"},
+    neutral:["Table","Chair","Window","Door","Book","Pen","Clock","Shoe","River","Mountain","Forest","Flower","Spoon","Plate","Cup","Lamp"]
+  },
+  Polish: {
+    colors:{red:"czerwony", green:"zielony", blue:"niebieski", yellow:"żółty"},
+    neutral:["Stół","Krzesło","Okno","Drzwi","Książka","Długopis","Zegar","But","Rzeka","Góra","Las","Kwiat","Łyżka","Talerz","Filiżanka","Lampa"]
+  },
+  German: {
+    colors:{red:"Rot", green:"Grün", blue:"Blau", yellow:"Gelb"},
+    neutral:["Tisch","Stuhl","Fenster","Tür","Buch","Stift","Uhr","Schuh","Fluss","Berg","Wald","Blume","Löffel","Teller","Tasse","Lampe"]
+  }
+};
+
+/* ===================== STATE ===================== */
+const screen = document.getElementById("screen");
+const hint = document.getElementById("hint");
+let session = {};
+let allResults = [];
+
+function shuffle(a){ for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]];} return a; }
+function sleep(ms){ return new Promise(r=>setTimeout(r,ms)); }
+
+/* ===================== SENDING / SAVING ===================== */
+function backupLocal(rows){
+  try{
+    const old = JSON.parse(localStorage.getItem(STORAGE_KEY)||"[]");
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(old.concat(rows)));
+  }catch(e){}
+}
+function sendToBackend(rows){
+  if(!BACKEND_URL || !rows.length) return;
+  try{
+    fetch(BACKEND_URL,{
+      method:"POST",
+      mode:"no-cors",
+      headers:{"Content-Type":"text/plain;charset=utf-8"},
+      body:JSON.stringify({rows:rows})
+    }).catch(()=>{});
+  }catch(e){}
+}
+
+/* ===================== TRIAL CREATION ===================== */
+function otherColor(c){
+  const opts = COLOR_NAMES.filter(x=>x!==c);
+  return opts[Math.floor(Math.random()*opts.length)];
+}
+function buildTrials(lang, n){
+  // n per condition (congruent, incongruent, neutral)
+  const trials = [];
+  const W = WORDS[lang];
+  // distribute colors evenly (4 colors x 4 = 16)
+  const colorCycle = ()=>{ let l=[]; for(let i=0;i<n/4;i++) l=l.concat(COLOR_NAMES); return shuffle(l); };
+
+  // congruent
+  colorCycle().forEach(c=>trials.push({condition:"congruent", word:W.colors[c], color:c}));
+  // incongruent: word color is distributed evenly
+  const incColors = colorCycle();
+  incColors.forEach(wordColor=>{
+    const ink = otherColor(wordColor);
+    trials.push({condition:"incongruent", word:W.colors[wordColor], color:ink});
+  });
+  // neutral
+  const neutralWords = shuffle(W.neutral.slice());
+  const neutralColors = colorCycle();
+  for(let i=0;i<n;i++){
+    trials.push({condition:"neutral", word:neutralWords[i%neutralWords.length], color:neutralColors[i]});
+  }
+  return shuffle(trials);
+}
+function buildPractice(lang){
+  const W = WORDS[lang];
+  const t = [];
+  for(let i=0;i<N_PRACTICE;i++){
+    const type = ["congruent","incongruent","neutral","incongruent"][i%4];
+    const c = COLOR_NAMES[Math.floor(Math.random()*4)];
+    if(type==="congruent") t.push({condition:"congruent",word:W.colors[c],color:c});
+    else if(type==="incongruent") t.push({condition:"incongruent",word:W.colors[c],color:otherColor(c)});
+    else t.push({condition:"neutral",word:W.neutral[Math.floor(Math.random()*W.neutral.length)],color:c});
+  }
+  return shuffle(t);
+}
+
+/* ===================== SINGLE TRIAL ===================== */
+function runTrial(trial, withFeedback){
+  return new Promise(async resolve=>{
+    // fixation cross
+    screen.innerHTML='<div id="cross">+</div>';
+    await sleep(FIXATION_MS);
+
+    // show word and start timer
+    screen.innerHTML='<div id="stim" style="color:'+COLORS[trial.color].hex+'">'+trial.word+'</div>';
+    const t0 = performance.now();
+
+    function handler(e){
+      const k = e.key.toLowerCase();
+      if(!["b","r","y","g"].includes(k)) return;
+      const rt = Math.round(performance.now()-t0);
+      document.removeEventListener("keydown",handler);
+      const correct = (k===COLORS[trial.color].key);
+      const keyToColor = {r:"red",b:"blue",y:"yellow",g:"green"};
+      finish(rt,correct,keyToColor[k]);
+    }
+    document.addEventListener("keydown",handler);
+
+    async function finish(rt,correct,resp){
+      if(withFeedback){
+        screen.innerHTML='<div id="stim" style="color:'+(correct?'#20c020':'#ff2020')+'">'+(correct?'Correct':'Incorrect')+'</div>';
+        await sleep(600);
+      }
+      // black screen
+      screen.innerHTML='';
+      await sleep(BLANK_MS);
+      resolve({rt,correct,resp});
+    }
+  });
+}
+
+/* ===================== BLOCK ===================== */
+async function runBlock(lang, langType, phase){
+  const trials = phase==="practice" ? buildPractice(lang) : buildTrials(lang, N_PER_CONDITION);
+  let i=0;
+  for(const tr of trials){
+    i++;
+    const res = await runTrial(tr, phase==="practice");
+    const row = {
+      timestamp:new Date().toISOString(),
+      participant:session.participant,
+      primaryLang:session.primary,
+      secondaryLang:session.secondary,
+      language:lang,
+      languageType:langType,
+      phase:phase,
+      trial:i,
+      condition:tr.condition,
+      word:tr.word,
+      color:tr.color,
+      response:res.resp,
+      correct:res.correct?"correct":"incorrect",
+      rt_ms:res.rt
+    };
+    allResults.push(row);
+    backupLocal([row]);
+    sendToBackend([row]);
+  }
+}
+
+/* ===================== PAGES ===================== */
+function showText(html, btnText){
+  return new Promise(res=>{
+    hint.textContent="";
+    screen.innerHTML='<div class="box">'+html+'<br><button id="go">'+btnText+'</button></div>';
+    document.getElementById("go").onclick=res;
+  });
+}
+
+async function startExperiment(){
+  // participant data
+  await new Promise(res=>{
+    screen.innerHTML=`
+      <div class="box">
+        <h1>Stroop Experiment</h1>
+        <label>Participant number<br><input id="pid" type="number" min="1"></label>
+        <label>Primary language (native language)<br>
+          <select id="prim"><option>German</option><option>Polish</option><option>English</option></select></label>
+        <label>Second language (foreign language)<br>
+          <select id="sec"><option>English</option><option>German</option><option>Polish</option></select></label>
+        <button id="next">Continue</button>
+      </div>`;
+    document.getElementById("next").onclick=()=>{
+      const pid=document.getElementById("pid").value;
+      const p=document.getElementById("prim").value;
+      const s=document.getElementById("sec").value;
+      if(!pid){alert("Please enter your participant number.");return;}
+      if(p===s){alert("Primary and second language must be different.");return;}
+      session={participant:pid,primary:p,secondary:s};
+      res();
+    };
+  });
+
+  // consent
+  await showText(
+    "<h2>Informed Consent</h2><p>Participation is voluntary. Only anonymous data (responses and reaction times) will be stored. You may withdraw at any time.</p><p>By clicking the button, you agree to participate.</p>",
+    "I agree"
+  );
+
+  // task instructions
+  await showText(
+    "<h2>Task</h2><p>You will shortly see words displayed in different colors. Respond to the <b>COLOR</b> in which the word is written, not to the meaning of the word.</p><p><b>Y</b> = yellow<br><b>R</b> = red<br><b>B</b> = blue<br><b>G</b> = green</p><p>Respond as quickly and as accurately as possible.</p>",
+    "Continue"
+  );
+
+  // counterbalancing
+  const startPrimary = (parseInt(session.participant,10)%2===1);
+  const order = startPrimary
+    ? [[session.primary,"primary"],[session.secondary,"secondary"]]
+    : [[session.secondary,"secondary"],[session.primary,"primary"]];
+
+  hint.textContent=HINT_TEXT;
+
+  for(let b=0;b<order.length;b++){
+    const [lang,type]=order[b];
+
+    // practice only before the first block (starting language)
+    if(b===0){
+      await showText("<h2>Practice</h2><p>"+N_PRACTICE+" practice trials will follow.</p>","Start practice");
+      hint.textContent=HINT_TEXT;
+      await runBlock(lang,type,"practice");
+    } else {
+      // break
+      await pause(BREAK_SECONDS);
+      await showText("<h2>Practice</h2><p>"+N_PRACTICE+" practice trials in the next language will follow.</p>","Start practice");
+      hint.textContent=HINT_TEXT;
+      await runBlock(lang,type,"practice");
+    }
+
+    await showText("<h2>Measurement</h2><p>The actual measurement begins now ("+(N_PER_CONDITION*3)+" trials).</p>","Start measurement");
+    hint.textContent=HINT_TEXT;
+    await runBlock(lang,type,"test");
+  }
+
+  // end
+  hint.textContent="";
+  screen.innerHTML='<div class="box"><h1>Thanks for participating</h1></div>';
+}
+
+function pause(sec){
+  return new Promise(res=>{
+    hint.textContent="";
+    let left=sec;
+    screen.innerHTML='<div class="box"><h2>Break</h2><p>Please take a short rest.</p><h1 id="cnt"></h1><button id="skip" style="display:none">Continue</button></div>';
+    const cnt=document.getElementById("cnt");
+    const skip=document.getElementById("skip");
+    function fmt(s){return Math.floor(s/60)+":"+String(s%60).padStart(2,"0");}
+    cnt.textContent=fmt(left);
+    const iv=setInterval(()=>{
+      left--;
+      cnt.textContent=fmt(left);
+      if(left<=0){clearInterval(iv);skip.style.display="inline-block";skip.onclick=()=>res();cnt.textContent="0:00";}
+    },1000);
+  });
+}
+
+/* ===================== ADMIN (local backup) ===================== */
+function openAdmin(){
+  const pw=prompt("Password:");
+  if(pw!==ADMIN_PASSWORD){ if(pw!==null) alert("Wrong password"); return; }
+  const rows=JSON.parse(localStorage.getItem(STORAGE_KEY)||"[]");
+  let html='<div class="admin"><h2>Results (local backup of this device)</h2>'+
+           '<p>The complete data of all participants can be found in your Google Sheet.</p>'+
+           '<button onclick="exportCSV()">Export CSV</button> '+
+           '<button onclick="clearData()" style="background:#c0392b">Delete local data</button> '+
+           '<button onclick="location.reload()">Close</button>';
+  html+='<table><tr><th>P</th><th>Language</th><th>Phase</th><th>Trial</th><th>Condition</th><th>Word</th><th>Color</th><th>Response</th><th>Result</th><th>RT (ms)</th></tr>';
+  rows.forEach(r=>{
+    html+='<tr><td>'+r.participant+'</td><td>'+r.language+'</td><td>'+r.phase+'</td><td>'+r.trial+'</td><td>'+r.condition+'</td><td>'+r.word+'</td><td>'+r.color+'</td><td>'+r.response+'</td><td>'+r.correct+'</td><td>'+r.rt_ms+'</td></tr>';
+  });
+  html+='</table></div>';
+  hint.textContent="";
+  screen.innerHTML=html;
+}
+function exportCSV(){
+  const rows=JSON.parse(localStorage.getItem(STORAGE_KEY)||"[]");
+  if(!rows.length){alert("No data");return;}
+  const keys=Object.keys(rows[0]);
+  const csv=[keys.join(";")].concat(rows.map(r=>keys.map(k=>r[k]).join(";"))).join("\n");
+  const a=document.createElement("a");
+  a.href=URL.createObjectURL(new Blob(["\ufeff"+csv],{type:"text/csv"}));
+  a.download="stroop_results.csv";
+  a.click();
+}
+function clearData(){
+  if(confirm("Really delete all local data?")){
+    localStorage.removeItem(STORAGE_KEY);
+    openAdmin();
+  }
+}
+
+/* ===================== START ===================== */
+screen.innerHTML='<div class="box"><h1>Stroop Experiment</h1><p>Please use a computer with a keyboard.</p><button onclick="startExperiment()">Start</button></div>';
+</script>
+</body>
+</html>
